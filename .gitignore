@@ -145,3 +145,5 @@ logs/
 
 Data/
 *.sh
+
+uv.lock

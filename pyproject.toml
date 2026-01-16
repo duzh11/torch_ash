@@ -1,0 +1,35 @@
+[project]
+name = "ash"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch",
+    "torchvision",
+    "torchaudio",
+    "setuptools",
+    "wheel",
+    "einops>=0.8.1",
+]
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple"
+default = true
+
+[tool.uv]
+no-build-isolation-package = ["ash"]
+
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux'" },]
+torchvision = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux'" },]
+torchaudio = [{ index = "pytorch-cu121", marker = "sys_platform == 'linux'" },]
+
+[build-system]
+requires = ["setuptools", "wheel", "torch"]
+build-backend = "setuptools.build_meta"
