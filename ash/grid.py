@@ -213,6 +213,22 @@ class SparseDenseGrid(ASHModule):
         masks = masks & valid_grid & valid_cell
 
         return grid_indices, cell_indices, offsets, masks
+        
+    def check_validity(self, x: torch.Tensor) -> torch.Tensor:
+        """Return a mask indicating whether each query point is valid.
+
+        A point is considered valid if it maps to an allocated sparse grid entry and
+        its dense cell index is in-bounds.
+
+        Args:
+            x: (N, in_dim) points in world coordinates.
+
+        Returns:
+            masks: (N, 1) boolean tensor.
+        """
+        x = self.transform_world_to_cell(x)
+        _, _, _, masks = self.query(x)
+        return masks
 
     def forward(
         self,
