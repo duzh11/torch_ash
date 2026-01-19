@@ -161,7 +161,7 @@ class ImageDataset(torch.utils.data.Dataset):
 
         if self.depth_type == "sensor":
             self.depth_fnames = get_image_files(
-                self.path, folders=["metric3d"], exts=["png", "pgm", "npz"]
+                self.path, folders=["depth"], exts=["png", "pgm", "npz"]
             )
             #* comments the code below for fast modication
             # self.depth_scales = np.ones(len(self.depth_fnames)) * 1e-3
@@ -184,7 +184,7 @@ class ImageDataset(torch.utils.data.Dataset):
         #     self.path, folders=["omni_normal"], exts=["npy"]
         # )
         self.normal_fnames = get_image_files(
-            self.path, folders=["stablenormal"], exts=["npz"]
+            self.path, folders=["normal"], exts=["npz"]
         )
 
         # Load intrinsics and poses
@@ -229,8 +229,9 @@ class ImageDataset(torch.utils.data.Dataset):
         normal_ims = []
         pbar = tqdm(range(len(self.image_fnames)))
         for i in pbar:
+            
             pbar.set_description(f"Loading {self.image_fnames[i].name}")
-            depth_ims.append(load_image(self.depth_fnames[i], "depth")[..., 0])
+            depth_ims.append(load_image(self.depth_fnames[i], "depth")) #* for metric3d [..., 0]
             pbar.set_description(f"Loading {self.depth_fnames[i].name}")
             rgb_ims.append(load_image(self.image_fnames[i], "image"))
             if len(self.normal_fnames) > 0:

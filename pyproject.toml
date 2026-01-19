@@ -11,14 +11,19 @@ dependencies = [
     "setuptools",
     "wheel",
     "einops>=0.8.1",
+    "tqdm>=4.67.1",
+    "open3d>=0.19.0",
+    "nerfacc<0.5.0",
+    "tensorboard>=2.20.0",
+    "opencv-python>=4.13.0.90",
 ]
+
+[tool.uv]
+no-build-isolation-package = ["ash"]
 
 [[tool.uv.index]]
 url = "https://mirrors.aliyun.com/pypi/simple"
 default = true
-
-[tool.uv]
-no-build-isolation-package = ["ash"]
 
 [[tool.uv.index]]
 name = "pytorch-cu121"

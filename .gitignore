@@ -145,5 +145,5 @@ logs/
 
 Data/
 *.sh
-
+train_*.py
 uv.lock
