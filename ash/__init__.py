@@ -8,6 +8,7 @@ from .grid import (
     BoundedSparseDenseGrid,
     UnBoundedSparseDenseGrid,
 )
+from .multires_grid import MultiResUnBoundedSparseDenseGrid
 from .grid_query import SparseDenseGridQuery, SparseDenseGridQueryBackward
 from .grid_nns import enumerate_neighbor_coord_offsets
 
