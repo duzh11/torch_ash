@@ -147,3 +147,4 @@ Data/
 *.sh
 train_*.py
 uv.lock
+.vscode/
