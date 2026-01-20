@@ -55,6 +55,7 @@ class PlainVoxels(nn.Module):
                 scale_factor=2.0,
                 device=device,
             )
+            voxel_size = 2 * voxel_size
         else:
             self.grid = UnBoundedSparseDenseGrid(
                 in_dim=3,
@@ -79,16 +80,40 @@ class PlainVoxels(nn.Module):
         ]
 
     def fuse_dataset(self, dataset, dilation, exps=None):
+        def mesh_from_grid(grid):
+            sdf = grid.embeddings[..., 0].contiguous()
+            weight = grid.embeddings[..., 4].contiguous()
+
+            def color_fn(x):
+                embeddings, masks = grid(x, interpolation="linear")
+                return embeddings[..., 1:4].contiguous()
+
+            return grid.marching_cubes(
+                sdf,
+                weight,
+                vertices_only=False,
+                color_fn=color_fn,
+                normal_fn=None,
+                iso_value=0.0,
+                weight_thr=1,
+            )
+
         if self.use_multires:
             for i, level in enumerate(self.grid.levels):
                 fuser = TSDFFusion(level, dilation=dilation)
                 fuser.fuse_dataset(dataset)
                 # Optional pruning per level to keep topology compact
-                fuser.prune_by_weight_(1)
                 print(
                     f"Multi-res: fused level {i} "
                     f"(cell_size={level.cell_size:.4f}, blocks={level.engine.size()})"
                 )
+                if exps is not None:
+                    level_mesh = mesh_from_grid(level)
+                    o3d.io.write_triangle_mesh(
+                        f"{exps}/mesh_level_{i}.ply", level_mesh.to_legacy()
+                    )
+                
+                fuser.prune_by_weight_(1)
         else:
             fuser = TSDFFusion(self.grid, dilation=dilation)
             fuser.fuse_dataset(dataset)
@@ -205,17 +230,30 @@ class PlainVoxels(nn.Module):
         }
 
     def marching_cubes(self):
-        sdf = self.grid.embeddings[..., 0].contiguous()
         weight = self.grid.embeddings[..., 4].contiguous()
-        mesh = self.grid.marching_cubes(
-            sdf,
-            weight,
-            vertices_only=False,
-            color_fn=self.color_fn,
-            normal_fn=None,
-            iso_value=0.0,
-            weight_thr=1,
-        )
+        if self.use_multires:
+            sdf = self.grid.combined_tsdf_for_marching_cubes(interpolation="linear")
+            mesh = self.grid.marching_cubes(
+                sdf,
+                weight,
+                vertices_only=False,
+                color_fn=self.color_fn,
+                normal_fn=None,
+                iso_value=0.0,
+                weight_thr=1,
+                combine_tsdf=False,
+            )
+        else:
+            sdf = self.grid.embeddings[..., 0].contiguous()
+            mesh = self.grid.marching_cubes(
+                sdf,
+                weight,
+                vertices_only=False,
+                color_fn=self.color_fn,
+                normal_fn=None,
+                iso_value=0.0,
+                weight_thr=1,
+            )
         return mesh
 
     def occupancy_lineset(self, color=[0, 0, 1], scale=1.0):
@@ -255,10 +293,6 @@ class PlainVoxels(nn.Module):
         embeddings, masks = self.grid(x, interpolation="linear")
         return embeddings[..., 1:4].contiguous()
 
-    def weight_fn(self, x):
-        embeddings, masks = self.grid(x, interpolation="linear")
-        return embeddings[..., 4:5].contiguous()
-
     def grad_fn(self, x):
         x.requires_grad_(True)
         embeddings, masks = self.grid(x, interpolation="linear")
@@ -270,9 +304,6 @@ class PlainVoxels(nn.Module):
             create_graph=True,
         )[0]
         return grad_x * masks.float().view(-1, 1)
-
-    def normal_fn(self, x):
-        return F.normalize(self.grad_fn(x), dim=-1).contiguous()
 
 
 if __name__ == "__main__":
@@ -467,8 +498,6 @@ if __name__ == "__main__":
         input_info = dataset.get_image(idx)
         gt_rgbs, gt_depths, gt_normals = input_info["rgb"], input_info["depth"], (input_info["normal"]+1.0) / 2
 
-        if idx==29:
-            print('1')
         lis_imgs_cat1 = write_image_lis('_', 
                                         [im_rgbs.clip(0, 1.0), (im_depths*40).clip(0, 255), im_normals, (im_near*40).clip(0, 255)],
                                         write_imgs=False)

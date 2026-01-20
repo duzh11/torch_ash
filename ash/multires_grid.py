@@ -53,8 +53,6 @@ class MultiResUnBoundedSparseDenseGrid(nn.Module):
         self.in_dim = in_dim
         self.num_levels = num_levels
         self.scale_factor = scale_factor
-        self.embedding_dim = embedding_dim
-        self.grid_dim = grid_dim
         self.device = torch.device(device) if isinstance(device, str) else device
 
         # Fixed SDF combination weights (finest -> coarsest)
@@ -81,87 +79,60 @@ class MultiResUnBoundedSparseDenseGrid(nn.Module):
             )
             self.levels.append(level_grid)
 
-        # Expose finest level attributes for compatibility
-        self.cell_size = self.levels[0].cell_size
-
-    # -------------------------------------------------------------------------
-    # Delegation to finest level (topology, ray ops, meshing, bbox)
-    # -------------------------------------------------------------------------
     @property
     def finest(self) -> UnBoundedSparseDenseGrid:
         """Return the finest (level 0) grid."""
         return self.levels[0]
 
-    @property
-    def embeddings(self) -> nn.Parameter:
-        """Finest level embeddings (for direct access in fusion/marching cubes)."""
-        return self.finest.embeddings
+    def __getattr__(self, name: str):
+        """
+        Delegate unknown attributes/methods to the finest level.
 
-    @property
-    def engine(self):
-        """Finest level engine."""
-        return self.finest.engine
+        This keeps the wrapper thin and largely compatible with UnBoundedSparseDenseGrid
+        while preserving explicit multi-resolution behaviors (forward/meshing/params).
+        """
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            # Avoid recursion by reading `levels` directly.
+            levels = object.__getattribute__(self, "levels")
+            if len(levels) == 0:
+                raise
+            return getattr(levels[0], name)
 
-    @property
-    def num_embeddings(self) -> int:
-        return self.finest.num_embeddings
+    @torch.no_grad()
+    def combined_tsdf_for_marching_cubes(
+        self, interpolation: Literal["nearest", "linear", "smooth_step"] = "linear"
+    ) -> torch.Tensor:
+        """Combine multi-level SDF on finest grid topology for meshing."""
+        grid_coords, cell_coords, grid_indices, _ = self.finest.items()
+        world_coords = self.finest.cell_to_world(grid_coords, cell_coords)
 
-    @property
-    def num_cells_per_grid(self) -> int:
-        return self.finest.num_cells_per_grid
+        sdf_values: List[torch.Tensor] = []
+        sdf_valid: List[torch.Tensor] = []
 
-    def transform_world_to_cell(self, x: torch.Tensor) -> torch.Tensor:
-        return self.finest.transform_world_to_cell(x)
-
-    def transform_cell_to_world(self, x: torch.Tensor) -> torch.Tensor:
-        return self.finest.transform_cell_to_world(x)
-
-    def spatial_init_(self, points: torch.Tensor, dilation: int = 1, bidirectional: bool = False):
-        """Initialize finest level from points. Coarse levels synced separately."""
-        return self.finest.spatial_init_(points, dilation, bidirectional)
-
-    def construct_grid_neighbor_lut_(self, radius: int = 1, bidirectional: bool = False):
-        """Build neighbor LUT for all levels."""
         for level in self.levels:
-            level.construct_grid_neighbor_lut_(radius, bidirectional)
+            feats, masks = level(world_coords, interpolation=interpolation)
+            sdf_values.append(feats[..., 0:1])
+            sdf_valid.append(masks.view(-1, 1))
 
-    def items(self):
-        """Return items from finest level."""
-        return self.finest.items()
+        sdf_stack = torch.cat(sdf_values, dim=-1)
+        valid_stack = torch.cat(sdf_valid, dim=-1).float()
 
-    def cell_to_world(self, grid_coords: torch.Tensor, cell_coords: torch.Tensor) -> torch.Tensor:
-        return self.finest.cell_to_world(grid_coords, cell_coords)
+        weights = self.sdf_weights.view(1, -1) * valid_stack
+        weight_sum = weights.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+        weights_normalized = weights / weight_sum
+        sdf_combined = (sdf_stack * weights_normalized).sum(dim=-1, keepdim=True)
 
-    @torch.no_grad()
-    def get_bbox(self, force_recompute: bool = False):
-        return self.finest.get_bbox(force_recompute)
-
-    @torch.no_grad()
-    def compute_bbox_(self):
-        self.finest.compute_bbox_()
-
-    def ray_find_near_far(
-        self,
-        rays_o: torch.Tensor,
-        rays_d: torch.Tensor,
-        t_min: float,
-        t_max: float,
-        t_step: float,
-    ):
-        return self.finest.ray_find_near_far(rays_o, rays_d, t_min, t_max, t_step)
-
-    def ray_sample(
-        self,
-        rays_o: torch.Tensor,
-        rays_d: torch.Tensor,
-        rays_near: torch.Tensor,
-        rays_far: torch.Tensor,
-        max_samples_per_ray: int,
-    ):
-        return self.finest.ray_sample(rays_o, rays_d, rays_near, rays_far, max_samples_per_ray)
-
-    def uniform_sample(self, num_samples: int, space: Literal["occupied", "empty"] = "occupied"):
-        return self.finest.uniform_sample(num_samples, space)
+        num_cells = self.finest.num_cells_per_grid
+        sdf_combined = sdf_combined.view(-1, num_cells)
+        tsdfs = torch.zeros(
+            (self.finest.num_embeddings, num_cells),
+            device=sdf_combined.device,
+            dtype=sdf_combined.dtype,
+        )
+        tsdfs[grid_indices.view(-1)] = sdf_combined
+        return tsdfs
 
     def marching_cubes(
         self,
@@ -172,51 +143,13 @@ class MultiResUnBoundedSparseDenseGrid(nn.Module):
         iso_value: float = 0.0,
         weight_thr: float = 1.0,
         vertices_only: bool = False,
+        combine_tsdf: bool = True,
     ):
+        if combine_tsdf and self.num_levels > 1:
+            tsdfs = self.combined_tsdf_for_marching_cubes(interpolation="linear")
         return self.finest.marching_cubes(
             tsdfs, weights, color_fn, normal_fn, iso_value, weight_thr, vertices_only
         )
-
-    def gaussian_filter_(self, size: int, sigma: float):
-        """Apply gaussian filter to finest level only."""
-        self.finest.gaussian_filter_(size, sigma)
-
-    def check_validity(self, x: torch.Tensor) -> torch.Tensor:
-        """Check validity on finest level."""
-        return self.finest.check_validity(x)
-
-    # -------------------------------------------------------------------------
-    # Topology synchronization: allocate coarse levels from finest active blocks
-    # -------------------------------------------------------------------------
-    @torch.no_grad()
-    def sync_coarse_from_finest_(self, dilation: int = 1) -> None:
-        """
-        Allocate coarse level sparse blocks to cover the same scene region as finest.
-
-        Call this after TSDF fusion/pruning on the finest level.
-        Coarse embeddings are initialized to zero (will learn during training).
-        """
-        # Get world-space block centers from finest level
-        finest_grid_coords, _ = self.finest.engine.items()
-        if len(finest_grid_coords) == 0:
-            return
-
-        # Convert to world coordinates (block center)
-        block_size_finest = self.finest.cell_size * self.finest.grid_dim
-        finest_world_centers = finest_grid_coords.float() * block_size_finest + block_size_finest / 2
-
-        # For each coarser level, allocate blocks around these world points
-        for i in range(1, self.num_levels):
-            coarse_grid = self.levels[i]
-            coarse_grid.spatial_init_(finest_world_centers, dilation=dilation, bidirectional=True)
-            coarse_grid.construct_grid_neighbor_lut_(radius=1, bidirectional=False)
-
-    # -------------------------------------------------------------------------
-    # Multi-resolution query / forward
-    # -------------------------------------------------------------------------
-    def query(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Query finest level (for compatibility)."""
-        return self.finest.query(self.finest.transform_world_to_cell(x))
 
     def forward(
         self,
