@@ -283,9 +283,9 @@ if __name__ == "__main__":
                         num_grids=args.num_grids, 
                         device=torch.device("cuda:0"),
                         near=args.ray_near, far=args.ray_far,
-                        max_samples_per_ray=256)
+                        max_samples_per_ray=512)
     dilation = 1 if args.depth_type == "sensor" else 2
-    model.fuse_dataset(dataset, dilation, exps=f"logs/{scene}/")
+    model.fuse_dataset(dataset, dilation, exps=exps)
     model.grid.gaussian_filter_(7, 1)
     mesh = model.marching_cubes()
 
@@ -295,9 +295,9 @@ if __name__ == "__main__":
             min_bound=bbox_min.cpu().numpy(), max_bound=bbox_max.cpu().numpy()
         )
     )
-    o3d.io.write_line_set(f"logs/{scene}/bbox_pruned.ply", bbox_lineset)
-    o3d.io.write_triangle_mesh(f"logs/{scene}/mesh_pruned.ply", mesh.to_legacy())
-    o3d.io.write_line_set(f"logs/{scene}/occ_lineset_pruned.ply", model.occupancy_lineset().to_legacy())
+    o3d.io.write_line_set(f"{exps}/bbox_pruned.ply", bbox_lineset)
+    o3d.io.write_triangle_mesh(f"{exps}/mesh_pruned.ply", mesh.to_legacy())
+    o3d.io.write_line_set(f"{exps}/occ_lineset_pruned.ply", model.occupancy_lineset().to_legacy())
 
     batch_size = args.batch_size
     pixel_count = dataset.H * dataset.W
