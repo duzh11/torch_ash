@@ -77,7 +77,7 @@ class PlainVoxels(nn.Module):
 
         print(f"hash map size after pruning: {self.grid.engine.size()}")
 
-    def forward(self, rays_o, rays_d, rays_d_norm, jitter=None):
+    def forward(self, rays_o, rays_d, rays_d_norm, jitter=None, require_tv_loss=False):
         (rays_near, rays_far) = self.grid.ray_find_near_far(
             rays_o=rays_o,
             rays_d=rays_d,
@@ -165,12 +165,19 @@ class PlainVoxels(nn.Module):
         )
         # print(f'rendered_normals.shape={rendered_normals.shape}: {rendered_normals}')
 
+        eikonal_loss_ray = (torch.norm(sdf_grads[masks.squeeze()], dim=-1) - 1).abs().mean()
+        tv_loss_ray = 0
+        if require_tv_loss:
+            tv_loss_ray = self.compute_tv_loss(x[masks.squeeze()], sdf_grads[masks.squeeze()])
+        
         return {
             "rgb": rendered_rgb,
             "depth": rendered_depth,
             "normal": rendered_normals,
             "weights": accumulated_weights,
             "sdf_grads": sdf_grads,
+            "eikonal_loss_ray": eikonal_loss_ray,
+            "tv_loss_ray": tv_loss_ray,
             "near": rays_near,
             "far": rays_far,
         }
@@ -230,7 +237,7 @@ class PlainVoxels(nn.Module):
         embeddings, masks = self.grid(x, interpolation="linear")
         return embeddings[..., 4:5].contiguous()
 
-    def grad_fn(self, x):
+    def grad_fn(self, x, require_eikonal_loss=False, require_tv_loss=False):
         x.requires_grad_(True)
         embeddings, masks = self.grid(x, interpolation="linear")
 
@@ -240,7 +247,18 @@ class PlainVoxels(nn.Module):
             grad_outputs=torch.ones_like(embeddings[..., 0], requires_grad=False),
             create_graph=True,
         )[0]
-        return grad_x * masks.float()
+
+        if require_eikonal_loss:
+            eikonal_loss_x = (torch.norm(grad_x[masks.squeeze()], dim=-1) - 1).abs().mean()
+
+            tv_loss_x = 0
+            if require_tv_loss:
+                tv_loss_x = self.compute_tv_loss(x[masks.squeeze()], grad_x[masks.squeeze()])
+
+            return grad_x, eikonal_loss_x, tv_loss_x
+
+        else:
+            return grad_x
 
     def grad_and_mask_fn(self, x, interpolation="linear", weight_thr: float = 0.0):
         """Return SDF gradient and a validity mask for regularization.
@@ -265,7 +283,16 @@ class PlainVoxels(nn.Module):
 
     def normal_fn(self, x):
         return F.normalize(self.grad_fn(x), dim=-1).contiguous()
+    
+    def compute_tv_loss(self, tv_x0, tv_g0):
+        tv_delta = (torch.rand_like(tv_x0) * 2 - 1) * self.grid.cell_size
 
+        tv_g1, tv_m1 = self.grad_and_mask_fn(tv_x0 + tv_delta, interpolation="linear", weight_thr=0.0)
+        if not tv_m1.any():
+            return torch.zeros((), device=tv_x0.device)
+        tv_grad_loss = (tv_g1 - tv_g0)[tv_m1.squeeze()].abs().mean()
+
+        return tv_grad_loss
 
 if __name__ == "__main__":
     import argparse
@@ -282,7 +309,7 @@ if __name__ == "__main__":
     parser.add_argument("--ray_far", type=float, default=5.0, help="t_max of ray sampling")
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch_size", type=int, default=65536)
-    parser.add_argument("--tv_grad_weight", type=float, default=1e-2)
+    parser.add_argument("--tv_grad_weight", type=float, default=0.0)
     args = parser.parse_args()
     # fmt: on
 
@@ -349,7 +376,10 @@ if __name__ == "__main__":
         rays_o = datum["rays_o"]
         rays_d = datum["rays_d"]
         ray_norms = datum["rays_d_norm"]
-        result = model(rays_o, rays_d, ray_norms, jitter=jitter)
+
+        require_tv_loss = args.tv_grad_weight > 0
+        result = model(rays_o, rays_d, ray_norms, jitter=jitter, require_tv_loss=require_tv_loss)
+
         valid_mask = (result['weights'].detach()>0.5).squeeze().bool() # 避免无效采样点的情况
 
         rgb_gt = datum["rgb"]
@@ -380,23 +410,16 @@ if __name__ == "__main__":
                 (depth_gt * datum["depth_scale"])[depth_mask]
             )
 
-        eikonal_loss_ray = (torch.norm(result["sdf_grads"], dim=-1) - 1).abs().mean()
+        eikonal_loss_ray = result["eikonal_loss_ray"]
 
         uniform_samples = model.grid.uniform_sample(batch_size)
-        uniform_sdf_grads = model.grad_fn(uniform_samples)
-        eikonal_loss_uniform = (torch.norm(uniform_sdf_grads, dim=-1) - 1).abs().mean()
+        _, eikonal_loss_uniform, tv_loss_uniform = model.grad_fn(uniform_samples, require_eikonal_loss=True, require_tv_loss=require_tv_loss)
 
-        tv_grad_loss = torch.zeros((), device=uniform_samples.device)
-        if args.tv_grad_weight > 0:
-            tv_x0 = uniform_samples
-            tv_delta = (torch.rand_like(tv_x0) * 2 - 1) * model.grid.cell_size
-
-            tv_g0, tv_m0 = model.grad_and_mask_fn(tv_x0, interpolation="linear", weight_thr=0.0)
-            tv_g1, tv_m1 = model.grad_and_mask_fn(tv_x0 + tv_delta, interpolation="linear", weight_thr=0.0)
-            tv_m = (tv_m0 & tv_m1).float()
-
-            tv_per = (tv_g1 - tv_g0).abs().sum(dim=-1, keepdim=True)
-            tv_grad_loss = (tv_per * tv_m).sum() / (tv_m.sum() + 1e-6)
+        if require_tv_loss:
+            tv_loss_ray = result['tv_loss_ray']
+            tv_grad_loss = tv_loss_ray + tv_loss_uniform
+        else:
+            tv_grad_loss = torch.zeros((), device=torch.device("cuda:0"))
 
         loss = (
             rgb_loss
@@ -410,14 +433,14 @@ if __name__ == "__main__":
 
         loss.backward()
         pbar.set_description(
-            f"loss: {loss.item():.4f},"
             f"rgb: {rgb_loss.item():.4f},"
             f"normal_l1: {normal_loss_l1.item():.4f},"
             f"normal_cos: {normal_loss_cos.item():.4f},"
             f"depth: {depth_loss.item():.4f},"
             f"eikonal_ray: {eikonal_loss_ray.item():.4f},"
             f"eikonal_uniform: {eikonal_loss_uniform.item():.4f},"
-            f"tv_grad: {tv_grad_loss.item():.4f},"
+            f"tv_grad: {tv_grad_loss.item():.4f}",
+            f"loss: {loss.item():.4f}"
         )
         optim.step()
         writer.add_scalar("loss/total", loss.item(), step)
