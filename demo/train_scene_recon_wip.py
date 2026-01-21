@@ -74,7 +74,7 @@ class PlainVoxels(nn.Module):
         # min_bound, max_bound, _ = get_aabb(gt_mesh, scale=1.2)
         # fuser.prune_by_mesh_connected_components_(cluster_to_keep=10, min_bound=None, max_bound=None)
         fuser.prune_by_weight_(1)
-        fuser.prune_by_sdf_(1.95)
+        # fuser.prune_by_sdf_(1.99)
 
         print(f"hash map size after pruning: {self.grid.engine.size()}")
 
@@ -336,7 +336,7 @@ if __name__ == "__main__":
                         num_grids=args.num_grids, 
                         device=torch.device("cuda:0"),
                         near=args.ray_near, far=args.ray_far,
-                        max_samples_per_ray=512)
+                        max_samples_per_ray=4096)
     dilation = 1 if args.depth_type == "sensor" else 2
     model.fuse_dataset(dataset, dilation, exps=exps)
     # model.grid.gaussian_filter_(7, 1)
