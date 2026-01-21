@@ -42,7 +42,7 @@ class TSDFFusion:
         self.voxel_size = self.grid.cell_size
 
         self.dilation = dilation
-        self.trunc = self.dilation * self.voxel_size * self.grid.grid_dim
+        self.trunc = 2 * self.dilation * self.voxel_size * self.grid.grid_dim
 
     @torch.no_grad()
     def fuse_dataset(self, dataset):
@@ -122,6 +122,24 @@ class TSDFFusion:
 
             weight = self.grid.embeddings[grid_indices_batch, cell_indices, 4]
             mask = weight.mean(dim=1) < grid_mean_weight_thr #如果一个grid中cell的均值小于1,则把当前grid删除
+
+            if mask.sum() > 0:
+                self.grid.engine.erase(grid_coords_batch[mask].squeeze(1))
+                self.grid.embeddings[grid_indices_batch[mask]] = 0
+        self.grid.construct_grid_neighbor_lut_(radius=1, bidirectional=False)
+    
+    @torch.no_grad()
+    def prune_by_sdf_(self, sdf_trunc_thr=1):
+        grid_coords, cell_coords, grid_indices, cell_indices = self.grid.items()
+
+        batch_size = min(1000, len(grid_coords))
+
+        for i in range(0, len(grid_coords), batch_size):
+            grid_coords_batch = grid_coords[i : i + batch_size]
+            grid_indices_batch = grid_indices[i : i + batch_size]
+
+            sdf = self.grid.embeddings[grid_indices_batch, cell_indices, 0]
+            mask = torch.abs(sdf.mean(dim=1)) > sdf_trunc_thr * self.dilation * self.voxel_size * self.grid.grid_dim
 
             if mask.sum() > 0:
                 self.grid.engine.erase(grid_coords_batch[mask].squeeze(1))
