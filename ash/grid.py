@@ -246,28 +246,38 @@ class SparseDenseGrid(ASHModule):
 
         grid_indices, cell_indices, offsets, masks = self.query(x)
 
+        N = x.shape[0]
+        # Pre-allocate full tensor; invalid points get zeros
+        features = x.new_zeros(N, self.embedding_dim)
+
         if interpolation == "nearest":
-            return self.embeddings[grid_indices[masks], cell_indices[masks]], masks
+            if masks.any():
+                features[masks] = self.embeddings[grid_indices[masks], cell_indices[masks]]
 
         elif interpolation in ["linear", "smooth_step"]:
             if self.grid_coords is None or self.lut_grid_nb2grid_idx is None:
                 self.construct_grid_neighbor_lut_(radius=1, bidirectional=False)
 
-            features = SparseDenseGridQuery.apply(
-                self.embeddings,
-                offsets,
-                grid_indices,
-                cell_indices,
-                masks,
-                self.lut_grid_nb2grid_idx,
-                self.lut_cell_nb2cell_idx,
-                self.lut_cell_nb2grid_nb,
-                self.grid_dim,
-                interpolation,
-            )
-            return features, masks
+            #* Only query valid points to avoid illegal memory access in CUDA kernels
+            if masks.any():
+                features_valid = SparseDenseGridQuery.apply(
+                    self.embeddings,
+                    offsets[masks],
+                    grid_indices[masks],
+                    cell_indices[masks],
+                    torch.ones(masks.sum(), 1, device=x.device, dtype=torch.bool),
+                    self.lut_grid_nb2grid_idx,
+                    self.lut_cell_nb2cell_idx,
+                    self.lut_cell_nb2grid_nb,
+                    self.grid_dim,
+                    interpolation,
+                )
+                features[masks] = features_valid
+
         else:
             raise ValueError(f"Unknown interpolation: {interpolation}")
+
+        return features, masks.view(-1, 1)
 
     def items(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Used for direct assignment, e.g. initialization with fusion, marching cubes.
