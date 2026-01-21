@@ -77,7 +77,7 @@ class PlainVoxels(nn.Module):
 
         print(f"hash map size after pruning: {self.grid.engine.size()}")
 
-    def forward(self, rays_o, rays_d, rays_d_norm, jitter=None, require_tv_loss=False):
+    def forward(self, rays_o, rays_d, rays_d_norm, add_jitter=False, require_tv_loss=False):
         (rays_near, rays_far) = self.grid.ray_find_near_far(
             rays_o=rays_o,
             rays_d=rays_d,
@@ -93,13 +93,16 @@ class PlainVoxels(nn.Module):
             rays_far=rays_far,
             max_samples_per_ray=self.max_samples_per_ray,
         )
-        if jitter is not None:
-            t_nears += jitter[..., 0:1]
-            t_fars += jitter[..., 1:2]
+
+        if add_jitter:
+            t_nears += ((torch.rand_like(t_nears) - 0.5) * self.grid.cell_size)
+            t_fars += ((torch.rand_like(t_fars) - 0.5) * self.grid.cell_size)
 
         t_nears = t_nears.view(-1, 1)
         t_fars = t_fars.view(-1, 1)
+
         t_mid = 0.5 * (t_nears + t_fars)
+
         x = rays_o[ray_indices] + t_mid * rays_d[ray_indices]
 
         x.requires_grad_(True)
@@ -360,15 +363,7 @@ if __name__ == "__main__":
     # Training
     depth_loss_fn = ScaleAndShiftInvariantLoss()
     pbar = tqdm(range(args.steps + 1))
-
-    jitter = None
-
-    def reset_jitter_():
-        jitter = (
-            (torch.rand(batch_size, 2, device=torch.device("cuda:0")) * 2 - 1)
-            * 0.5
-            * args.voxel_size
-        )
+    add_jitter = False
 
     for step in pbar:
         optim.zero_grad()
@@ -378,7 +373,7 @@ if __name__ == "__main__":
         ray_norms = datum["rays_d_norm"]
 
         require_tv_loss = args.tv_grad_weight > 0
-        result = model(rays_o, rays_d, ray_norms, jitter=jitter, require_tv_loss=require_tv_loss)
+        result = model(rays_o, rays_d, ray_norms, add_jitter=add_jitter, require_tv_loss=require_tv_loss)
 
         valid_mask = (result['weights'].detach()>0.5).squeeze().bool() # 避免无效采样点的情况
 
@@ -455,7 +450,7 @@ if __name__ == "__main__":
         if step % 500 == 0:
             if step > 0:
                 scheduler.step()
-                reset_jitter_()
+                add_jitter=True if torch.rand(1) < 0.5 else False
 
             mesh = model.marching_cubes()
             o3d.io.write_triangle_mesh(f"{exps}/mesh_{step}.ply", mesh.to_legacy())
