@@ -358,7 +358,7 @@ if __name__ == "__main__":
         dataset, batch_size=batch_size, shuffle=True, device=torch.device("cuda:0")
     )
 
-    optim = torch.optim.RMSprop(model.parameters(), lr=1e-4)
+    optim = torch.optim.RMSprop(model.parameters(), lr=1e-3)
     scheduler = torch.optim.lr_scheduler.ExponentialLR(optim, 0.9)
 
     # Training
@@ -382,6 +382,21 @@ if __name__ == "__main__":
         normal_gt = datum["normal"]
         depth_gt = datum["depth"]
 
+        if args.depth_type == "learned":
+            depth_loss = depth_loss_fn(
+                result["depth"].view(-1, 32, 32),
+                depth_gt.view(-1, 32, 32),
+                torch.ones_like(depth_gt.view(-1, 32, 32)).bool(),
+            )
+        elif args.depth_type == "sensor":
+            depth_mask = (depth_gt > args.ray_near ) & (depth_gt < args.ray_far) #避免无效的
+            valid_mask = depth_mask.squeeze().bool() & valid_mask
+
+            depth_loss = F.l1_loss(
+                result["depth"][valid_mask], 
+                (depth_gt * datum["depth_scale"])[valid_mask]
+            )
+
         rgb_loss = F.mse_loss(result["rgb"][valid_mask], rgb_gt[valid_mask])
 
         normal_mask = (torch.sum(normal_gt, dim=-1) != 0).bool() & valid_mask
@@ -390,21 +405,6 @@ if __name__ == "__main__":
             normal_gt[normal_mask]
         )
         normal_loss_cos = (1 - (result["normal"] * normal_gt).sum(dim=-1))[normal_mask].mean()
-
-        if args.depth_type == "learned":
-            depth_loss = depth_loss_fn(
-                result["depth"].view(-1, 32, 32),
-                depth_gt.view(-1, 32, 32),
-                torch.ones_like(depth_gt.view(-1, 32, 32)).bool(),
-            )
-        elif args.depth_type == "sensor":
-            depth_mask = (depth_gt > args.ray_near ) & (depth_gt < args.ray_far ) #避免无效的
-            depth_mask = depth_mask.squeeze().bool() & valid_mask
-
-            depth_loss = F.l1_loss(
-                result["depth"][depth_mask], 
-                (depth_gt * datum["depth_scale"])[depth_mask]
-            )
 
         eikonal_loss_ray = result["eikonal_loss_ray"]
 
@@ -490,17 +490,18 @@ if __name__ == "__main__":
         input_info = dataset.get_image(idx)
         gt_rgbs, gt_depths, gt_normals = input_info["rgb"], input_info["depth"], (input_info["normal"]+1.0) / 2
 
-        if idx==29:
-            print('1')
+        valid_mask = im_weights>0.5
+        valid_mask = valid_mask & (gt_depths[..., None]>args.ray_near) & (gt_depths[..., None]<args.ray_far)
+        gt_rgbs_mask = gt_rgbs * valid_mask
+
         lis_imgs_cat1 = write_image_lis('_', 
                                         [im_rgbs.clip(0, 1.0), (im_depths*40).clip(0, 255), im_normals, (im_near*40).clip(0, 255)],
                                         write_imgs=False)
         lis_imgs_cat2 = write_image_lis('_', 
-                                        [gt_rgbs, (gt_depths*40).clip(0, 255), gt_normals, (im_far*40).clip(0, 255)],
+                                        [gt_rgbs_mask, (gt_depths*40).clip(0, 255), gt_normals, (im_far*40).clip(0, 255)],
                                         write_imgs=False)
         lis_imgs_cat = write_image_lis(f"{exps}/renders/{idx}.png", 
                                         [lis_imgs_cat1, lis_imgs_cat2],
                                         color_space = 'RGB',
                                         cat_mode='vertical', 
                                         write_imgs=True)
-
