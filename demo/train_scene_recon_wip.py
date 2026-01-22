@@ -313,6 +313,7 @@ if __name__ == "__main__":
     parser.add_argument("--ray_far", type=float, default=5.0, help="t_max of ray sampling")
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch_size", type=int, default=65536)
+    parser.add_argument("--mask_weight", type=float, default=0.0)
     parser.add_argument("--tv_grad_weight", type=float, default=0.0)
     args = parser.parse_args()
     # fmt: on
@@ -374,13 +375,23 @@ if __name__ == "__main__":
         ray_norms = datum["rays_d_norm"]
 
         require_tv_loss = args.tv_grad_weight > 0
+        require_mask_loss = args.mask_weight > 0
         result = model(rays_o, rays_d, ray_norms, add_jitter=add_jitter, require_tv_loss=require_tv_loss)
-
-        valid_mask = (result['weights'].detach()>0.5).squeeze().bool() # 避免无效采样点的情况
 
         rgb_gt = datum["rgb"]
         normal_gt = datum["normal"]
         depth_gt = datum["depth"]
+
+        valid_mask =  ( (depth_gt > args.ray_near ) & (depth_gt < args.ray_far) ).squeeze()
+        if ~valid_mask.any():
+            continue
+        
+        if require_mask_loss:
+            mask_loss = F.binary_cross_entropy(
+                        result['weights'].squeeze().clamp(1e-6, 1.0 - 1e-6), 
+                        valid_mask.float())
+        else:
+            mask_loss = torch.zeros((), device=torch.device("cuda:0"))
 
         if args.depth_type == "learned":
             depth_loss = depth_loss_fn(
@@ -389,9 +400,6 @@ if __name__ == "__main__":
                 torch.ones_like(depth_gt.view(-1, 32, 32)).bool(),
             )
         elif args.depth_type == "sensor":
-            depth_mask = (depth_gt > args.ray_near ) & (depth_gt < args.ray_far) #避免无效的
-            valid_mask = depth_mask.squeeze().bool() & valid_mask
-
             depth_loss = F.l1_loss(
                 result["depth"][valid_mask], 
                 (depth_gt * datum["depth_scale"])[valid_mask]
@@ -424,18 +432,18 @@ if __name__ == "__main__":
             + 0.5 * depth_loss
             + 0.1 * eikonal_loss_ray
             + 0.1 * eikonal_loss_uniform
+            + args.mask_weight * mask_loss
             + args.tv_grad_weight * tv_grad_loss
         )
 
         loss.backward()
         pbar.set_description(
             f"rgb: {rgb_loss.item():.4f},"
-            f"normal_l1: {normal_loss_l1.item():.4f},"
-            f"normal_cos: {normal_loss_cos.item():.4f},"
+            f"normal: {(normal_loss_l1+normal_loss_cos).item():.4f},"
             f"depth: {depth_loss.item():.4f},"
-            f"eikonal_ray: {eikonal_loss_ray.item():.4f},"
-            f"eikonal_uniform: {eikonal_loss_uniform.item():.4f},"
-            f"tv_grad: {tv_grad_loss.item():.4f}",
+            f"eikonal: {(eikonal_loss_ray+eikonal_loss_uniform).item():.4f},"
+            f"mask: {mask_loss.item():.4f},"
+            f"tv_grad: {tv_grad_loss.item():.4f},"
             f"loss: {loss.item():.4f}"
         )
         optim.step()
@@ -446,6 +454,7 @@ if __name__ == "__main__":
         writer.add_scalar("loss/depth", depth_loss.item(), step)
         writer.add_scalar("loss/eikonal_ray", eikonal_loss_ray.item(), step)
         writer.add_scalar("loss/eikonal_uniform", eikonal_loss_uniform.item(), step)
+        writer.add_scalar("loss/mask", mask_loss.item(), step)
         writer.add_scalar("loss/tv_grad", tv_grad_loss.item(), step)
 
         if step % 500 == 0:
@@ -465,11 +474,14 @@ if __name__ == "__main__":
             input_info = dataset.get_image(0)
             gt_rgbs, gt_depths, gt_normals = input_info["rgb"], input_info["depth"], (input_info["normal"]+1.0) / 2
 
+            valid_mask = (gt_depths[..., None]>args.ray_near) & (gt_depths[..., None]<args.ray_far)
+            gt_rgbs_mask = gt_rgbs * valid_mask
+
             lis_imgs_cat1 = write_image_lis('_', 
                                             [im_rgbs, im_depths*50, im_normals, im_near*50],
                                             write_imgs=False)
             lis_imgs_cat2 = write_image_lis('_', 
-                                            [gt_rgbs, gt_depths*50, gt_normals, im_far*50],
+                                            [gt_rgbs_mask, gt_depths*50, gt_normals, im_far*50],
                                             write_imgs=False)
             lis_imgs_cat = write_image_lis('_', 
                                             [lis_imgs_cat1, lis_imgs_cat2],
@@ -490,8 +502,7 @@ if __name__ == "__main__":
         input_info = dataset.get_image(idx)
         gt_rgbs, gt_depths, gt_normals = input_info["rgb"], input_info["depth"], (input_info["normal"]+1.0) / 2
 
-        valid_mask = im_weights>0.5
-        valid_mask = valid_mask & (gt_depths[..., None]>args.ray_near) & (gt_depths[..., None]<args.ray_far)
+        valid_mask = (gt_depths[..., None]>args.ray_near) & (gt_depths[..., None]<args.ray_far)
         gt_rgbs_mask = gt_rgbs * valid_mask
 
         lis_imgs_cat1 = write_image_lis('_', 
