@@ -42,7 +42,7 @@ class TSDFFusion:
         self.voxel_size = self.grid.cell_size
 
         self.dilation = dilation
-        self.trunc = 2 * self.dilation * self.voxel_size * self.grid.grid_dim
+        self.trunc = self.dilation * self.voxel_size * self.grid.grid_dim
 
     @torch.no_grad()
     def fuse_dataset(self, dataset):
