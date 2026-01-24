@@ -4,12 +4,23 @@ Preprocess script: mask image pixels where depth > threshold, generate depth vis
 and create a concatenated mp4 video using ffmpeg.
 
 Usage:
-    .venv/bin/python preprocess_tmp.py --path Data/Barn/samples --depth_thresh 3.0
+    # Sensor depth (default depth folder, absolute threshold)
+    python preprocess_depthmask.py --path Data/Barn/samples --depth_thresh 3.0
+    
+    # Metric3D depth with absolute threshold
+    python preprocess_depthmask.py --path Data/Barn/samples --depth_folder metric3d --mask_mode absolute --depth_thresh 8.0
+    
+    # Metric3D depth with percentile threshold (adaptive per-frame)
+    python preprocess_depthmask.py --path Data/Barn/samples --depth_folder metric3d --mask_mode percentile --mask_percentile 0.98
+    
+    # Metric3D depth with median-based threshold
+    python preprocess_depthmask.py --path Data/Barn/samples --depth_folder metric3d --mask_mode median --median_ratio 2.0
 """
 
 import argparse
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -60,25 +71,100 @@ def depth_to_jet(depth: np.ndarray) -> np.ndarray:
     return jet
 
 
+def compute_mask_threshold(depth: np.ndarray, args) -> Optional[float]:
+    """
+    Compute per-frame threshold for masking far depths.
+    
+    Args:
+        depth: (H, W) depth map
+        args: argparse args containing mask_mode, depth_thresh, mask_percentile, median_ratio
+    
+    Returns:
+        Threshold value, or None if no valid depth pixels
+    """
+    valid = np.isfinite(depth) & (depth > 0)
+    if valid.sum() == 0:
+        return None
+    
+    if args.mask_mode == "absolute":
+        return float(args.depth_thresh)
+    
+    d = depth[valid].astype(np.float32)
+    
+    if args.mask_mode == "percentile":
+        q = float(args.mask_percentile)
+        q = min(max(q, 0.0), 1.0)  # Clamp to [0, 1]
+        return float(np.quantile(d, q))
+    
+    if args.mask_mode == "median":
+        med = float(np.median(d))
+        return float(med * args.median_ratio)
+    
+    raise ValueError(f"Unknown mask_mode: {args.mask_mode}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Mask images by depth threshold and generate visualization video")
-    parser.add_argument("--path", type=str, required=True, help="Dataset root (contains image/, depth/)")
-    parser.add_argument("--depth_thresh", type=float, default=3.0, help="Depth threshold in meters")
+    parser.add_argument("--path", type=str, required=True, help="Dataset root (contains image/, <depth_folder>/)")
+    parser.add_argument("--depth_folder", type=str, default="depth", help="Depth folder name (e.g., 'depth', 'metric3d')")
+    
+    # Masking mode and thresholds
+    parser.add_argument(
+        "--mask_mode",
+        type=str,
+        default="absolute",
+        choices=["absolute", "percentile", "median"],
+        help="How to compute masking threshold per frame (default: absolute)",
+    )
+    parser.add_argument(
+        "--depth_thresh",
+        type=float,
+        default=3.0,
+        help="Depth threshold in meters (used in 'absolute' mode)",
+    )
+    parser.add_argument(
+        "--mask_percentile",
+        type=float,
+        default=0.95,
+        help="Mask depths larger than this quantile (used in 'percentile' mode)",
+    )
+    parser.add_argument(
+        "--median_ratio",
+        type=float,
+        default=1.0,
+        help="Threshold = median(depth) * median_ratio (used in 'median' mode)",
+    )
+    
     parser.add_argument("--masked_dir", type=str, default="images_depthmask", help="Output dir for masked images")
     parser.add_argument("--depth_vis_dir", type=str, default="depth_vis", help="Output dir for depth visualization")
     parser.add_argument("--staging_dir", type=str, default="_staging", help="Staging dir for ffmpeg (sequential frames)")
-    parser.add_argument("--out_video", type=str, default="concat_rgb_mask_depth.mp4", help="Output video filename")
+    parser.add_argument("--out_video", type=str, default=None, help="Output video filename (default: auto-generated from depth_folder)")
     parser.add_argument("--fps", type=int, default=15, help="Output video FPS")
     parser.add_argument("--skip_video", action="store_true", help="Skip video generation (images only)")
     args = parser.parse_args()
 
     root = Path(args.path)
     image_dir = root / "image"
-    depth_dir = root / "depth"
-    masked_dir = root / args.masked_dir
+    depth_dir = root / args.depth_folder
+    
+    # Auto-generate suffix for default output names (similar to preprocess_pts.py)
+    suffix = f"_d{args.depth_thresh}" if args.depth_thresh > 0 else ""
+    
+    # Apply suffix only when using default names
+    masked_dir_name = args.masked_dir
+    if args.masked_dir == "images_depthmask" and suffix:
+        masked_dir_name = f"images_depthmask{suffix}"
+    
+    # Generate default output video name based on depth_folder
+    if args.out_video is None:
+        out_video_name = f"concat_rgb_mask_{args.depth_folder}{suffix}.mp4"
+    else:
+        out_video_name = args.out_video
+    
+    masked_dir = root / masked_dir_name
     depth_vis_dir = root / args.depth_vis_dir
     staging_dir = root / args.staging_dir
-    out_video = root / args.out_video
+    out_video = root / out_video_name
 
     # Create output directories
     masked_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +182,12 @@ def main():
         return
 
     print(f"Found {len(image_files)} images in {image_dir}")
-    print(f"Depth threshold: {args.depth_thresh}m")
+    if args.mask_mode == "absolute":
+        print(f"Mask mode: absolute, threshold: {args.depth_thresh}m")
+    elif args.mask_mode == "percentile":
+        print(f"Mask mode: percentile, quantile: {args.mask_percentile}")
+    elif args.mask_mode == "median":
+        print(f"Mask mode: median, ratio: {args.median_ratio}")
 
     processed = 0
     skipped = 0
@@ -123,8 +214,15 @@ def main():
         img_bgr = load_image(img_path)
         depth = load_depth(depth_path)
 
+        # Compute per-frame threshold
+        thr = compute_mask_threshold(depth, args)
+        if thr is None:
+            print(f"  [SKIP] No valid depth for {basename}")
+            skipped += 1
+            continue
+
         # Create mask: pixels where depth > threshold
-        mask = np.isfinite(depth) & (depth > args.depth_thresh)
+        mask = np.isfinite(depth) & (depth > 0) & (depth > thr)
 
         # Apply mask (set to black)
         img_masked = img_bgr.copy()
