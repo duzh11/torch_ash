@@ -204,7 +204,7 @@ template <class... Args>
 inline STDGPU_DEVICE_ONLY pair<typename unordered_map<Key, T, Hash, KeyEqual, Allocator>::iterator, bool>
 unordered_map<Key, T, Hash, KeyEqual, Allocator>::emplace(Args&&... args)
 {
-    return _base.emplace(forward<Args>(args)...);
+    return _base.emplace(stdgpu::forward<Args>(args)...);
 }
 
 template <typename Key, typename T, typename Hash, typename KeyEqual, typename Allocator>

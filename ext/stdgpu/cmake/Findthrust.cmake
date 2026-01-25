@@ -12,7 +12,9 @@ if(THRUST_INCLUDE_DIR)
          THRUST_VERSION_STRING
          REGEX "#define THRUST_VERSION[ \t]+([0-9x]+)")
 
-    string(REGEX REPLACE "#define THRUST_VERSION[ \t]+" "" THRUST_VERSION_STRING ${THRUST_VERSION_STRING})
+    # Strip prefix and any trailing comment/text (CUDA 12+ may append comments on the same line)
+    string(REGEX REPLACE "#define THRUST_VERSION[ \t]+" "" THRUST_VERSION_STRING "${THRUST_VERSION_STRING}")
+    string(REGEX MATCH "0x[0-9A-Fa-f]+|[0-9]+" THRUST_VERSION_STRING "${THRUST_VERSION_STRING}")
 
     math(EXPR THRUST_VERSION_MAJOR "${THRUST_VERSION_STRING} / 100000")
     math(EXPR THRUST_VERSION_MINOR "(${THRUST_VERSION_STRING} / 100) % 1000")

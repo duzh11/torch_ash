@@ -103,7 +103,7 @@ template <typename T>
 inline STDGPU_HOST_DEVICE T&&
 identity::operator()(T&& t) const noexcept
 {
-    return forward<T>(t);
+    return stdgpu::forward<T>(t);
 }
 
 #define STDGPU_DETAIL_COMPOUND_BINARY_OPERATOR(NAME, OP, RETURN_TYPE)                                                  \
@@ -115,9 +115,9 @@ identity::operator()(T&& t) const noexcept
                                                                                                                        \
     template <typename T, typename U> /* NOLINTNEXTLINE(bugprone-macro-parentheses,misc-macro-parentheses) */          \
     inline STDGPU_HOST_DEVICE auto NAME<void>::operator()(T&& lhs, U&& rhs)                                            \
-            const->decltype(forward<T>(lhs) OP forward<U>(rhs))                                                        \
+            const->decltype(stdgpu::forward<T>(lhs) OP stdgpu::forward<U>(rhs))                                        \
     {                                                                                                                  \
-        return forward<T>(lhs) OP forward<U>(rhs);                                                                     \
+        return stdgpu::forward<T>(lhs) OP stdgpu::forward<U>(rhs);                                                     \
     }
 
 STDGPU_DETAIL_COMPOUND_BINARY_OPERATOR(plus, +, T)
@@ -135,9 +135,9 @@ bit_not<T>::operator()(const T value) const
 
 template <typename T>
 inline STDGPU_HOST_DEVICE auto
-bit_not<void>::operator()(T&& value) const -> decltype(~forward<T>(value))
+bit_not<void>::operator()(T&& value) const -> decltype(~stdgpu::forward<T>(value))
 {
-    return ~forward<T>(value);
+    return ~stdgpu::forward<T>(value);
 }
 
 } // namespace stdgpu

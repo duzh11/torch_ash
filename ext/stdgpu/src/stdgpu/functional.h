@@ -395,7 +395,7 @@ struct plus<void>
      */
     template <typename T, typename U>
     STDGPU_HOST_DEVICE auto
-    operator()(T&& lhs, U&& rhs) const -> decltype(forward<T>(lhs) + forward<U>(rhs));
+    operator()(T&& lhs, U&& rhs) const -> decltype(stdgpu::forward<T>(lhs) + stdgpu::forward<U>(rhs));
 };
 
 /**
@@ -435,7 +435,7 @@ struct logical_and<void>
      */
     template <typename T, typename U>
     STDGPU_HOST_DEVICE auto
-    operator()(T&& lhs, U&& rhs) const -> decltype(forward<T>(lhs) && forward<U>(rhs));
+    operator()(T&& lhs, U&& rhs) const -> decltype(stdgpu::forward<T>(lhs) && stdgpu::forward<U>(rhs));
 };
 
 /**
@@ -475,7 +475,7 @@ struct equal_to<void>
      */
     template <typename T, typename U>
     STDGPU_HOST_DEVICE auto
-    operator()(T&& lhs, U&& rhs) const -> decltype(forward<T>(lhs) == forward<U>(rhs));
+    operator()(T&& lhs, U&& rhs) const -> decltype(stdgpu::forward<T>(lhs) == stdgpu::forward<U>(rhs));
 };
 
 /**
@@ -512,7 +512,7 @@ struct bit_not<void>
      */
     template <typename T>
     STDGPU_HOST_DEVICE auto
-    operator()(T&& value) const -> decltype(~forward<T>(value));
+    operator()(T&& value) const -> decltype(~stdgpu::forward<T>(value));
 };
 
 } // namespace stdgpu

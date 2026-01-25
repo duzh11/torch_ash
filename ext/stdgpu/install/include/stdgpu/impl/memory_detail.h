@@ -108,7 +108,7 @@ public:
     STDGPU_HOST_DEVICE void
     operator()(const index64_t i)
     {
-        destroy_at(to_address(_first + i));
+        stdgpu::destroy_at(to_address(_first + i));
     }
 
 private:
@@ -626,7 +626,7 @@ template <typename T, class... Args>
 STDGPU_HOST_DEVICE void
 allocator_traits<Allocator>::construct([[maybe_unused]] Allocator& a, T* p, Args&&... args)
 {
-    construct_at(p, forward<Args>(args)...);
+    construct_at(p, stdgpu::forward<Args>(args)...);
 }
 
 template <typename Allocator>
@@ -634,7 +634,7 @@ template <typename T>
 STDGPU_HOST_DEVICE void
 allocator_traits<Allocator>::destroy([[maybe_unused]] Allocator& a, T* p)
 {
-    destroy_at(p);
+    stdgpu::destroy_at(p);
 }
 
 template <typename Allocator>
@@ -702,7 +702,7 @@ template <typename T, typename... Args>
 STDGPU_HOST_DEVICE T*
 construct_at(T* p, Args&&... args)
 {
-    return ::new (static_cast<void*>(p)) T(forward<Args>(args)...);
+    return ::new (static_cast<void*>(p)) T(stdgpu::forward<Args>(args)...);
 }
 
 template <typename T>

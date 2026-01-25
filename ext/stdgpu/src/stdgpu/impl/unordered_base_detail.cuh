@@ -948,7 +948,7 @@ inline STDGPU_DEVICE_ONLY
         pair<typename unordered_base<Key, Value, KeyFromValue, Hash, KeyEqual, Allocator>::iterator, bool>
         unordered_base<Key, Value, KeyFromValue, Hash, KeyEqual, Allocator>::emplace(Args&&... args)
 {
-    return insert(value_type(forward<Args>(args)...));
+    return insert(value_type(stdgpu::forward<Args>(args)...));
 }
 
 template <typename Key, typename Value, typename KeyFromValue, typename Hash, typename KeyEqual, typename Allocator>

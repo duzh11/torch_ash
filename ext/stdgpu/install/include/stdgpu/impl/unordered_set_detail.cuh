@@ -189,7 +189,7 @@ template <class... Args>
 inline STDGPU_DEVICE_ONLY pair<typename unordered_set<Key, Hash, KeyEqual, Allocator>::iterator, bool>
 unordered_set<Key, Hash, KeyEqual, Allocator>::emplace(Args&&... args)
 {
-    return _base.emplace(forward<Args>(args)...);
+    return _base.emplace(stdgpu::forward<Args>(args)...);
 }
 
 template <typename Key, typename Hash, typename KeyEqual, typename Allocator>

@@ -191,7 +191,7 @@ template <class... Args>
 inline STDGPU_DEVICE_ONLY bool
 deque<T, Allocator>::emplace_back(Args&&... args)
 {
-    return push_back(T(forward<Args>(args)...));
+    return push_back(T(stdgpu::forward<Args>(args)...));
 }
 
 template <typename T, typename Allocator>
@@ -303,7 +303,7 @@ template <class... Args>
 inline STDGPU_DEVICE_ONLY bool
 deque<T, Allocator>::emplace_front(Args&&... args)
 {
-    return push_front(T(forward<Args>(args)...));
+    return push_front(T(stdgpu::forward<Args>(args)...));
 }
 
 template <typename T, typename Allocator>
